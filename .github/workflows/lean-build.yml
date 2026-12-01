@@ -62,6 +62,9 @@ env:
   # Must equal LEAN_TOOLCHAIN in scripts/lean_guard.py (which `sources` checks against
   # formal/lean-toolchain); updated with the Aeneas rev.
   LEAN_TOOLCHAIN: leanprover/lean4:v4.36.0
+  # The packages whose .olean files the Mathlib cache serves (Mathlib's `isPartOfMathlibCache`):
+  # the selective fetch of both jobs and the guard of job `build` use this alternation.
+  CACHED_PKGS: Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient|Cli
 
 jobs:
   build:
@@ -104,24 +107,33 @@ jobs:
 
       # Dependencies only, and only in this job: this project's own build output
       # (formal/.lake/build) is never restored from a cache, and job `check` fetches its
-      # dependencies afresh.
+      # dependencies afresh. The key prefix `lean-packages-imported-` keeps this cache apart from
+      # the full-Mathlib cache of aeneas-translation.yml. The key covers only the toolchain and the
+      # manifest: a restored cache can already hold a module that a later scan misses (then only
+      # job `check`, which uses no cache, fails), and new imports are fetched on every run until
+      # the key changes.
       - name: Cache Lake packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: formal/.lake/packages
-          key: lean-packages-sel2-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
+          key: lean-packages-imported-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
 
-      # Only the modules of the packages the Mathlib cache serves (Mathlib, Batteries, Aesop, ...)
-      # that this project and the pinned Aeneas import (and what they import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
-      # dependencies without building; the import lines are then read as text (no Lean runs).
+      # Only the modules of the cached packages (CACHED_PKGS) that this project and the pinned
+      # Aeneas import directly, with what they import, not all of Mathlib (about 1,500 of 9,100
+      # cache files). `lake env true` loads the workspace, which clones the pinned dependencies and
+      # elaborates their lakefiles (as `lake exe cache get` did before) without building; the
+      # import lines are then read as text. The scan expects one module per `import` line; a module
+      # it misses fails the guard step below or, if a restored cache holds it, the `check` audit.
       - name: Fetch Mathlib cache (imported modules only)
         run: |
           set -euo pipefail
           lake env true
-          mapfile -t roots < <(grep -rhoE --include='*.lean' \
-            '^(public |meta |private )*import (all )?(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)(\.[A-Za-z0-9_]+)+' \
-            proofs specs trusted translation \
-            .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
+          dirs=(proofs specs trusted translation .lake/packages/aeneas/backends/lean)
+          for d in "${dirs[@]}"; do [ -d "$d" ] || { echo "missing $d" >&2; exit 1; }; done
+          grep -rhoE --include='*.lean' \
+            "^[[:space:]]*((public|meta|private)[[:space:]]+)*import[[:space:]]+(all[[:space:]]+)?($CACHED_PKGS)(\.[A-Za-z0-9_]+)*([[:space:]]|\$)" \
+            "${dirs[@]}" | awk '{print $NF}' | sort -u > "$RUNNER_TEMP/cache-roots.txt"
+          mapfile -t roots < "$RUNNER_TEMP/cache-roots.txt"
           echo "${#roots[@]} modules of the cached packages imported directly: ${roots[*]}"
           [ "${#roots[@]}" -gt 0 ]
           lake exe cache get "${roots[@]}"
@@ -135,7 +147,7 @@ jobs:
       # `check` compiles nothing and would lack its .olean): fail rather than build it from source.
       - name: No module of a cached package compiled
         run: |
-          if grep -E 'Built (Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)[.:]' .lake/build.log; then
+          if grep -E "Built ($CACHED_PKGS)([.:]| \()" .lake/build.log; then
             echo "modules of cached packages were compiled: the selective cache fetch missed them" >&2
             exit 1
           fi
@@ -195,17 +207,17 @@ jobs:
 
       # Dependencies afresh (no cache): Mathlib oleans, then the Aeneas release archive
       # (preferReleaseBuild); only dependency packages are built, nothing of this project.
-      # Only the modules of the packages the Mathlib cache serves (Mathlib, Batteries, Aesop, ...)
-      # that this project and the pinned Aeneas import (and what they import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
-      # dependencies without building; the import lines are then read as text (no Lean runs).
+      # The same selective fetch as in job `build` (see there).
       - name: Fetch Mathlib cache (imported modules only)
         run: |
           set -euo pipefail
           lake env true
-          mapfile -t roots < <(grep -rhoE --include='*.lean' \
-            '^(public |meta |private )*import (all )?(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)(\.[A-Za-z0-9_]+)+' \
-            proofs specs trusted translation \
-            .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
+          dirs=(proofs specs trusted translation .lake/packages/aeneas/backends/lean)
+          for d in "${dirs[@]}"; do [ -d "$d" ] || { echo "missing $d" >&2; exit 1; }; done
+          grep -rhoE --include='*.lean' \
+            "^[[:space:]]*((public|meta|private)[[:space:]]+)*import[[:space:]]+(all[[:space:]]+)?($CACHED_PKGS)(\.[A-Za-z0-9_]+)*([[:space:]]|\$)" \
+            "${dirs[@]}" | awk '{print $NF}' | sort -u > "$RUNNER_TEMP/cache-roots.txt"
+          mapfile -t roots < "$RUNNER_TEMP/cache-roots.txt"
           echo "${#roots[@]} modules of the cached packages imported directly: ${roots[*]}"
           [ "${#roots[@]}" -gt 0 ]
           lake exe cache get "${roots[@]}"
