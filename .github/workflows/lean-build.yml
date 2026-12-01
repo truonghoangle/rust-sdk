@@ -30,7 +30,7 @@ name: Lean build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'ci/mathlib-selective-cache' ]  # TEMPORARY: test branch trigger, not for merge
     paths:
       - 'formal/**'
       - 'scripts/lean-guard.sh'
