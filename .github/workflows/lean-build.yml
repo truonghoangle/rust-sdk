@@ -109,15 +109,36 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: formal/.lake/packages
-          key: lean-packages-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
+          key: lean-packages-sel-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
 
-      - name: Fetch Mathlib cache
-        run: lake exe cache get
+      # Only the Mathlib modules that this project and the pinned Aeneas import (and what they
+      # import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
+      # dependencies without building; the import lines are then read as text (no Lean runs).
+      - name: Fetch Mathlib cache (imported modules only)
+        run: |
+          set -euo pipefail
+          lake env true
+          mapfile -t roots < <(grep -rhoE --include='*.lean' \
+            '^(public |meta |private )*import (all )?Mathlib(\.[A-Za-z0-9_]+)+' \
+            proofs specs trusted translation \
+            .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
+          echo "${#roots[@]} Mathlib modules imported directly: ${roots[*]}"
+          [ "${#roots[@]}" -gt 0 ]
+          lake exe cache get "${roots[@]}"
 
       - name: Build
         run: |
           set -o pipefail
           lake build --wfail 2>&1 | tee .lake/build.log
+
+      # A Mathlib module compiled here means the fetch above missed it: fail rather than build
+      # Mathlib from source.
+      - name: No Mathlib module compiled
+        run: |
+          if grep -E 'Built Mathlib\.' .lake/build.log; then
+            echo "Mathlib modules were compiled: the selective cache fetch missed them" >&2
+            exit 1
+          fi
 
       # One tar file (the artifact holds exactly this file): paths build/... and build.log
       # relative to formal/.lake, as scripts/lean-guard.sh unpack-build expects.
@@ -174,8 +195,20 @@ jobs:
 
       # Dependencies afresh (no cache): Mathlib oleans, then the Aeneas release archive
       # (preferReleaseBuild); only dependency packages are built, nothing of this project.
-      - name: Fetch Mathlib cache
-        run: lake exe cache get
+      # Only the Mathlib modules that this project and the pinned Aeneas import (and what they
+      # import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
+      # dependencies without building; the import lines are then read as text (no Lean runs).
+      - name: Fetch Mathlib cache (imported modules only)
+        run: |
+          set -euo pipefail
+          lake env true
+          mapfile -t roots < <(grep -rhoE --include='*.lean' \
+            '^(public |meta |private )*import (all )?Mathlib(\.[A-Za-z0-9_]+)+' \
+            proofs specs trusted translation \
+            .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
+          echo "${#roots[@]} Mathlib modules imported directly: ${roots[*]}"
+          [ "${#roots[@]}" -gt 0 ]
+          lake exe cache get "${roots[@]}"
 
       # Unpack the Aeneas release archive (its sha256 is checked by the next step) without
       # compiling: `lake build Aeneas` recompiled the library from source on the Linux runner,
