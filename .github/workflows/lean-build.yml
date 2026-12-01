@@ -109,20 +109,20 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: formal/.lake/packages
-          key: lean-packages-sel-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
+          key: lean-packages-sel2-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json') }}
 
-      # Only the Mathlib modules that this project and the pinned Aeneas import (and what they
-      # import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
+      # Only the modules of the packages the Mathlib cache serves (Mathlib, Batteries, Aesop, ...)
+      # that this project and the pinned Aeneas import (and what they import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
       # dependencies without building; the import lines are then read as text (no Lean runs).
       - name: Fetch Mathlib cache (imported modules only)
         run: |
           set -euo pipefail
           lake env true
           mapfile -t roots < <(grep -rhoE --include='*.lean' \
-            '^(public |meta |private )*import (all )?Mathlib(\.[A-Za-z0-9_]+)+' \
+            '^(public |meta |private )*import (all )?(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)(\.[A-Za-z0-9_]+)+' \
             proofs specs trusted translation \
             .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
-          echo "${#roots[@]} Mathlib modules imported directly: ${roots[*]}"
+          echo "${#roots[@]} modules of the cached packages imported directly: ${roots[*]}"
           [ "${#roots[@]}" -gt 0 ]
           lake exe cache get "${roots[@]}"
 
@@ -131,12 +131,12 @@ jobs:
           set -o pipefail
           lake build --wfail 2>&1 | tee .lake/build.log
 
-      # A Mathlib module compiled here means the fetch above missed it: fail rather than build
-      # Mathlib from source.
-      - name: No Mathlib module compiled
+      # A module of a cache-served package compiled here means the fetch above missed it (job
+      # `check` compiles nothing and would lack its .olean): fail rather than build it from source.
+      - name: No module of a cached package compiled
         run: |
-          if grep -E 'Built Mathlib\.' .lake/build.log; then
-            echo "Mathlib modules were compiled: the selective cache fetch missed them" >&2
+          if grep -E 'Built (Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)[.:]' .lake/build.log; then
+            echo "modules of cached packages were compiled: the selective cache fetch missed them" >&2
             exit 1
           fi
 
@@ -195,18 +195,18 @@ jobs:
 
       # Dependencies afresh (no cache): Mathlib oleans, then the Aeneas release archive
       # (preferReleaseBuild); only dependency packages are built, nothing of this project.
-      # Only the Mathlib modules that this project and the pinned Aeneas import (and what they
-      # import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
+      # Only the modules of the packages the Mathlib cache serves (Mathlib, Batteries, Aesop, ...)
+      # that this project and the pinned Aeneas import (and what they import), not all of Mathlib: `lake env true` loads the workspace, which clones the pinned
       # dependencies without building; the import lines are then read as text (no Lean runs).
       - name: Fetch Mathlib cache (imported modules only)
         run: |
           set -euo pipefail
           lake env true
           mapfile -t roots < <(grep -rhoE --include='*.lean' \
-            '^(public |meta |private )*import (all )?Mathlib(\.[A-Za-z0-9_]+)+' \
+            '^(public |meta |private )*import (all )?(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|ImportGraph|LeanSearchClient)(\.[A-Za-z0-9_]+)+' \
             proofs specs trusted translation \
             .lake/packages/aeneas/backends/lean | awk '{print $NF}' | sort -u)
-          echo "${#roots[@]} Mathlib modules imported directly: ${roots[*]}"
+          echo "${#roots[@]} modules of the cached packages imported directly: ${roots[*]}"
           [ "${#roots[@]}" -gt 0 ]
           lake exe cache get "${roots[@]}"
 
